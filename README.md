@@ -1,6 +1,6 @@
 # 纸砚 PDF · 本地离线 PDF & 图片编辑工作台
 
-[![Release](https://img.shields.io/badge/Release-v1.0.0-e06c4e?style=flat-square)](https://github.com/stanlll-cloud/zhiyan-pdf/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.0.1-e06c4e?style=flat-square)](https://github.com/stanlll-cloud/zhiyan-pdf/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-2f2b28?style=flat-square)](https://github.com/stanlll-cloud/zhiyan-pdf/releases)
 [![Offline](https://img.shields.io/badge/Privacy-100%25%20%E6%9C%AC%E5%9C%B0%E7%A6%BB%E7%BA%BF-16a34a?style=flat-square)](#%E6%A0%B8%E5%BF%83%E8%83%BD%E5%8A%9B)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776ab?style=flat-square)](requirements-desktop.txt)
@@ -28,8 +28,8 @@
 
 | 平台 | 适用架构 | 安装包文件 | 下载链接 |
 | :--- | :--- | :--- | :--- |
-| **macOS** | Apple Silicon (`arm64`) | `PDF-macOS-arm64.dmg` | [下载 macOS 版 (.dmg)](https://github.com/stanlll-cloud/zhiyan-pdf/releases/download/v1.0.0/PDF-macOS-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (`x64`) | `PDF-Windows-x64.exe` | [下载 Windows 版 (.exe)](https://github.com/stanlll-cloud/zhiyan-pdf/releases/download/v1.0.0/PDF-Windows-x64.exe) |
+| **macOS** | Apple Silicon (`arm64`) | `PDF-macOS-arm64.dmg` | [下载 macOS 版 (.dmg)](https://github.com/stanlll-cloud/zhiyan-pdf/releases/download/v1.0.1/PDF-macOS-arm64.dmg) |
+| **Windows** | Windows 10 / 11 (`x64`) | `PDF-Windows-x64.exe` | [下载 Windows 版 (.exe)](https://github.com/stanlll-cloud/zhiyan-pdf/releases/download/v1.0.1/PDF-Windows-x64.exe) |
 
 ### 首次打开系统提示说明
 
