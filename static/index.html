@@ -106,11 +106,11 @@
           </div>
           <div id="excelFormatBar" class="excel-format-bar" hidden>
             <span class="wb-badge" id="wbFieldBadge">#1</span>
-            <button type="button" class="wb-btn" id="wbSizeDown" title="减小字号">A−</button>
+            <button type="button" class="wb-btn" id="wbSizeDown" title="缩小字号 −0.5pt（Shift+点击 −2pt）">A−</button>
             <input type="number" class="wb-num" id="wbFontSize" min="5" max="96" step="0.5" title="字号 (pt)" />
-            <button type="button" class="wb-btn" id="wbSizeUp" title="增大字号">A+</button>
+            <button type="button" class="wb-btn" id="wbSizeUp" title="放大字号 +0.5pt（Shift+点击 +2pt）">A+</button>
             <select class="wb-select" id="wbFontFamily" title="字体">
-              <option value="auto">匹配原字体</option>
+              <option value="auto">保持原字体</option>
               <option value="sans">无衬线 Arial</option>
               <option value="serif">衬线 Times</option>
               <option value="mono">等宽 Courier</option>
@@ -126,6 +126,7 @@
               <option value="center">居中</option>
               <option value="right">右对齐</option>
             </select>
+            <button type="button" class="wb-btn" id="wbMatchNeighbor" title="一键复制最近邻行的字号、粗细与颜色">匹配邻行</button>
             <div class="wb-sep"></div>
             <button type="button" class="wb-btn ok" id="wbApply" title="应用并自动对齐 (Enter)">确定</button>
             <button type="button" class="wb-btn" id="wbResetPos" title="恢复此字段原始位置" hidden>归位</button>

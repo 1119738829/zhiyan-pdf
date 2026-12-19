@@ -423,6 +423,54 @@ button {
 
 .field-card.active {
   background: rgba(224, 108, 78, 0.08);
+  outline: 1px solid rgba(224, 108, 78, 0.35);
+}
+
+.field-card-style-row {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  padding-top: 2px;
+  flex-wrap: wrap;
+}
+
+.field-card.active .field-card-style-row {
+  display: flex;
+}
+
+.fc-style-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-card);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 20px;
+}
+
+.fc-style-btn:hover {
+  background: var(--bg-btn-hover);
+  border-color: var(--coral);
+}
+
+.fc-style-btn.active {
+  background: var(--coral-soft);
+  color: #f8a18b;
+  border-color: rgba(224, 108, 78, 0.6);
+}
+
+.fc-style-size {
+  min-width: 34px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #e5ddd4;
+}
+
+.fc-style-btn.match-btn {
+  margin-left: auto;
+  color: #f3c6a8;
 }
 
 .field-card-top {
@@ -549,9 +597,17 @@ button {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   white-space: nowrap;
   color: var(--ink);
+}
+
+.excel-format-bar .wb-btn {
+  padding: 0 6px;
+}
+
+.excel-format-bar .wb-num {
+  width: 44px;
 }
 
 .wb-badge {

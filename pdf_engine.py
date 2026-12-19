@@ -149,6 +149,112 @@ def _platform_font_config() -> tuple[list[str], list[str], list[str], list[str],
 FONT_DIRS, SANS_FONT_CANDIDATES, SERIF_FONT_CANDIDATES, PIL_FONT_PATHS, EDIT_FONT_FILES = _platform_font_config()
 
 _FONT_CACHE: dict[str, fitz.Font] = {}
+_EMBEDDED_FONT_CACHE: dict[tuple[str, int], fitz.Font] = {}
+
+_BOLD_TOKEN_RE = re.compile(
+    r"(bold|semibold|semi[-_ ]?bold|demi[-_ ]?bold|demi|extrabold|ultrabold|heavy|black|blk|medium|med|w[6-9]|[-_](?:bd|b|sb|md)$|(?:600|700|800|900))",
+    re.IGNORECASE,
+)
+
+# Named font matchers so PDFs using Helvetica Neue / Verdana / Georgia / etc. keep matching typeface
+_NAMED_FONT_MATCHERS: list[tuple[tuple[str, ...], dict[tuple[bool, bool], list[str]]]] = [
+    (
+        ("arial rounded",),
+        {
+            (False, False): ["/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf"],
+            (True, False): ["/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf"],
+            (False, True): ["/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf"],
+            (True, True): ["/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf"],
+        },
+    ),
+    (
+        ("verdana",),
+        {
+            (False, False): ["/System/Library/Fonts/Supplemental/Verdana.ttf", r"C:\Windows\Fonts\verdana.ttf"],
+            (True, False): ["/System/Library/Fonts/Supplemental/Verdana Bold.ttf", r"C:\Windows\Fonts\verdanab.ttf"],
+            (False, True): ["/System/Library/Fonts/Supplemental/Verdana Italic.ttf", r"C:\Windows\Fonts\verdanai.ttf"],
+            (True, True): ["/System/Library/Fonts/Supplemental/Verdana Bold Italic.ttf", r"C:\Windows\Fonts\verdanaz.ttf"],
+        },
+    ),
+    (
+        ("tahoma",),
+        {
+            (False, False): ["/System/Library/Fonts/Supplemental/Tahoma.ttf", r"C:\Windows\Fonts\tahoma.ttf"],
+            (True, False): ["/System/Library/Fonts/Supplemental/Tahoma Bold.ttf", r"C:\Windows\Fonts\tahomabd.ttf"],
+            (False, True): ["/System/Library/Fonts/Supplemental/Tahoma.ttf", r"C:\Windows\Fonts\tahoma.ttf"],
+            (True, True): ["/System/Library/Fonts/Supplemental/Tahoma Bold.ttf", r"C:\Windows\Fonts\tahomabd.ttf"],
+        },
+    ),
+    (
+        ("trebuchet",),
+        {
+            (False, False): ["/System/Library/Fonts/Supplemental/Trebuchet MS.ttf", r"C:\Windows\Fonts\trebuc.ttf"],
+            (True, False): ["/System/Library/Fonts/Supplemental/Trebuchet MS Bold.ttf", r"C:\Windows\Fonts\trebucbd.ttf"],
+            (False, True): ["/System/Library/Fonts/Supplemental/Trebuchet MS Italic.ttf", r"C:\Windows\Fonts\trebucit.ttf"],
+            (True, True): ["/System/Library/Fonts/Supplemental/Trebuchet MS Bold Italic.ttf", r"C:\Windows\Fonts\trebucbi.ttf"],
+        },
+    ),
+    (
+        ("georgia",),
+        {
+            (False, False): ["/System/Library/Fonts/Supplemental/Georgia.ttf", r"C:\Windows\Fonts\georgia.ttf"],
+            (True, False): ["/System/Library/Fonts/Supplemental/Georgia Bold.ttf", r"C:\Windows\Fonts\georgiab.ttf"],
+            (False, True): ["/System/Library/Fonts/Supplemental/Georgia Italic.ttf", r"C:\Windows\Fonts\georgiai.ttf"],
+            (True, True): ["/System/Library/Fonts/Supplemental/Georgia Bold Italic.ttf", r"C:\Windows\Fonts\georgiaz.ttf"],
+        },
+    ),
+    (
+        ("calibri",),
+        {
+            (False, False): [r"C:\Windows\Fonts\calibri.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"],
+            (True, False): [r"C:\Windows\Fonts\calibrib.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"],
+            (False, True): [r"C:\Windows\Fonts\calibrii.ttf", "/System/Library/Fonts/Supplemental/Arial Italic.ttf"],
+            (True, True): [r"C:\Windows\Fonts\calibriz.ttf", "/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf"],
+        },
+    ),
+]
+
+
+def _is_bold_font_name(font_name: str, flags: int = 0) -> bool:
+    if int(flags) & 16:
+        return True
+    low = (font_name or "").lower()
+    if "+" in low:
+        low = low.split("+", 1)[1]
+    return bool(_BOLD_TOKEN_RE.search(low))
+
+
+def _strip_subset_prefix(font_name: str) -> str:
+    if "+" in font_name and len(font_name.split("+", 1)[0]) == 6:
+        return font_name.split("+", 1)[1]
+    return font_name
+
+
+def _extract_page_font_buffers(doc: fitz.Document, page: fitz.Page) -> dict[str, bytes]:
+    """Extract usable TTF/OTF embedded font buffers from a PDF page for exact typeface matching."""
+    out: dict[str, bytes] = {}
+    try:
+        fonts = page.get_fonts(full=True)
+    except Exception:
+        return out
+    for entry in fonts:
+        try:
+            xref = int(entry[0])
+            basefont = str(entry[3] or "")
+            if xref <= 0 or not basefont:
+                continue
+            _, ext, _, content = doc.extract_font(xref)
+            if not content or len(content) < 256:
+                continue
+            if ext not in ("ttf", "otf", "cff") and content[:4] not in (b"\x00\x01\x00\x00", b"OTTO", b"ttcf", b"true"):
+                continue
+            out[basefont] = content
+            stripped = _strip_subset_prefix(basefont)
+            if stripped not in out:
+                out[stripped] = content
+        except Exception:
+            continue
+    return out
 
 
 def _get_cached_font(path_or_name: str) -> fitz.Font:
@@ -162,9 +268,23 @@ def _get_cached_font(path_or_name: str) -> fitz.Font:
     return font
 
 
+def _get_embedded_font(font_name: str, buf: bytes) -> fitz.Font | None:
+    key = (font_name, len(buf))
+    if key in _EMBEDDED_FONT_CACHE:
+        return _EMBEDDED_FONT_CACHE[key]
+    try:
+        emb = fitz.Font(fontbuffer=buf)
+        if getattr(emb, "glyph_count", 0) > 0:
+            _EMBEDDED_FONT_CACHE[key] = emb
+            return emb
+    except Exception:
+        return None
+    return None
+
+
 def _infer_font_style(font_name: str) -> str:
     low = (font_name or "").lower()
-    if any(k in low for k in ("times", "serif", "georgia", "garamond", "cambria", "minion", "palatino", "song", "ming")):
+    if any(k in low for k in ("times", "serif", "georgia", "garamond", "cambria", "minion", "palatino", "baskerville", "song", "ming")):
         return "serif"
     if any(k in low for k in ("cour", "mono", "consol", "menlo", "fira", "jetbrains")):
         return "mono"
@@ -186,14 +306,35 @@ def _resolve_edit_font(
     orig_font_name: str = "",
     bold: bool = False,
     italic: bool = False,
+    embedded_fonts: dict[str, bytes] | None = None,
+    weight_changed: bool = False,
 ) -> fitz.Font:
     style = font_family if font_family in ("sans", "serif", "mono", "cjk_sans", "cjk_serif") else "auto"
-    if style == "auto":
-        style = _infer_font_style(orig_font_name)
+
+    # 1. Exact embedded PDF font preservation (100% same typeface/weight/x-height when glyphs exist)
+    if style == "auto" and not weight_changed and orig_font_name and embedded_fonts:
+        for cand_name in (orig_font_name, _strip_subset_prefix(orig_font_name)):
+            buf = embedded_fonts.get(cand_name)
+            if buf:
+                emb = _get_embedded_font(cand_name, buf)
+                if emb is not None and _font_covers_text(emb, text):
+                    return emb
 
     has_cjk = any(ord(ch) > 0x2E7F for ch in text)
     cjk_sans_list = list(EDIT_FONT_FILES.get("cjk_sans", []))
     cjk_serif_list = list(EDIT_FONT_FILES.get("cjk_serif", []))
+
+    # 2. Named system font matching for PDFs whose subset font lacked new characters
+    named_candidates: list[str] = []
+    if style == "auto" and not has_cjk and orig_font_name:
+        low_name = _strip_subset_prefix(orig_font_name).lower()
+        for keywords, variant_map in _NAMED_FONT_MATCHERS:
+            if any(kw in low_name for kw in keywords):
+                named_candidates = list(variant_map.get((bold, italic)) or variant_map.get((False, False)) or [])
+                break
+
+    if style == "auto":
+        style = _infer_font_style(orig_font_name)
 
     if style == "cjk_sans":
         candidates = cjk_sans_list + cjk_serif_list
@@ -204,7 +345,7 @@ def _resolve_edit_font(
     else:
         table = EDIT_FONT_FILES.get(style, EDIT_FONT_FILES["sans"])
         primary_list = list(table.get((bold, italic)) or table.get((False, False)) or [])
-        candidates = primary_list + cjk_serif_list + cjk_sans_list
+        candidates = named_candidates + primary_list + cjk_serif_list + cjk_sans_list
 
     for path in candidates:
         if not path or not os.path.isfile(path):
@@ -1067,59 +1208,190 @@ _DEC_PART_RE = re.compile(r"^\.\d{1,3}$")
 _DUAL_PRICE_SPLIT_RE = re.compile(r"^([+\-\u2212\u2013]?[£$€¥￥]?\s?\d[\d,]*)(\.\d{1,3})$")
 
 
-def _sample_fg_and_bold_from_pix(
+def _char_height_factor(text: str) -> tuple[float, float]:
+    """Return (ink_height / font_size, descender_below_baseline / font_size) for accurate OCR sizing."""
+    if any(ord(ch) > 0x2E7F for ch in text):
+        return 0.88, 0.06
+    has_true_desc = any(ch in "gjpqy" for ch in text)
+    has_punct_desc = any(ch in ",;()[]" for ch in text)
+    has_asc_or_cap = any(ch.isupper() or ch.isdigit() or ch in "bdfhklti!?£$€¥￥/%" for ch in text)
+    if has_true_desc and has_asc_or_cap:
+        return 0.94, 0.21
+    if has_punct_desc and has_asc_or_cap:
+        return 0.86, 0.12
+    if has_asc_or_cap:
+        return 0.72, 0.0
+    if has_true_desc:
+        return 0.73, 0.21
+    return 0.53, 0.0
+
+
+def _analyze_ocr_ink_metrics(
     pix: fitz.Pixmap,
     bbox_pt: tuple[float, float, float, float],
     scale: float,
     bg_hex: str,
-) -> tuple[str, bool]:
-    """Sample dominant foreground ink color and estimate bold weight inside an OCR bbox."""
+    text: str,
+) -> dict[str, Any]:
+    """Measure tight ink height, stroke-based bold weight, core foreground color, and baseline from OCR bbox."""
     br, bg_g, bb = hex_to_rgb_float(bg_hex, (1.0, 1.0, 1.0))
     bg_r, bg_g_i, bg_b = int(br * 255), int(bg_g * 255), int(bb * 255)
     bg_luma = 0.299 * bg_r + 0.587 * bg_g_i + 0.114 * bg_b
     fallback_hex = "#ffffff" if bg_luma < 128 else "#161922"
+    x0_pt, y0_pt, x1_pt, y1_pt = bbox_pt
+    box_h_pt = max(6.0, y1_pt - y0_pt)
+    fallback_fsize = round(max(6.0, min(96.0, box_h_pt * 0.86)), 1)
+    h_factor, desc_factor = _char_height_factor(text)
+    fallback = {
+        "color": fallback_hex,
+        "is_bold": False,
+        "font_size": fallback_fsize,
+        "origin_y": round(y1_pt - fallback_fsize * desc_factor, 2),
+        "ink_y1": y1_pt,
+        "desc_factor": desc_factor,
+    }
     try:
         w, h = pix.width, pix.height
-        x0 = max(0, min(w - 1, int(bbox_pt[0] * scale)))
-        y0 = max(0, min(h - 1, int(bbox_pt[1] * scale)))
-        x1 = max(x0 + 1, min(w, int(math.ceil(bbox_pt[2] * scale))))
-        y1 = max(y0 + 1, min(h, int(math.ceil(bbox_pt[3] * scale))))
-        step_x = max(1, (x1 - x0) // 48)
-        step_y = max(1, (y1 - y0) // 24)
+        px0 = max(0, min(w - 1, int(math.floor(x0_pt * scale)) - 1))
+        py0 = max(0, min(h - 1, int(math.floor(y0_pt * scale)) - 1))
+        px1 = max(px0 + 1, min(w, int(math.ceil(x1_pt * scale)) + 1))
+        py1 = max(py0 + 1, min(h, int(math.ceil(y1_pt * scale)) + 1))
+        step_x = max(1, (px1 - px0) // 160)
+        step_y = max(1, (py1 - py0) // 72)
         n_comp = pix.n
         samples = pix.samples
 
-        candidates: list[tuple[float, int, int, int]] = []
-        total_sampled = 0
-        for py in range(y0, y1, step_y):
+        row_dists: list[tuple[int, list[tuple[int, float, int, int, int]]]] = []
+        max_dist = 0.0
+        for py in range(py0, py1, step_y):
             row_off = py * w * n_comp
-            for px in range(x0, x1, step_x):
+            row_px: list[tuple[int, float, int, int, int]] = []
+            for px in range(px0, px1, step_x):
                 off = row_off + px * n_comp
                 if off + 2 < len(samples):
                     r, g, b = samples[off], samples[off + 1], samples[off + 2]
                     dist = math.hypot(r - bg_r, g - bg_g_i, b - bg_b)
-                    total_sampled += 1
-                    candidates.append((dist, r, g, b))
+                    if dist > max_dist:
+                        max_dist = dist
+                    row_px.append((px, dist, r, g, b))
+            row_dists.append((py, row_px))
 
-        if not candidates or total_sampled == 0:
-            return fallback_hex, False
+        if max_dist < 24.0:
+            return fallback
 
-        max_dist = max(c[0] for c in candidates)
-        ink_thresh = max(32.0, max_dist * 0.45)
-        ink_pixels = [c for c in candidates if c[0] >= ink_thresh]
-        if not ink_pixels:
-            return fallback_hex, False
+        ink_thresh = max(36.0, max_dist * 0.36)
+        ink_rows: list[int] = []
+        all_ink: list[tuple[float, int, int, int]] = []
+        runs_px: list[float] = []
+        for py, row_px in row_dists:
+            in_run = 0
+            row_ink_count = 0
+            for _, dist, r, g, b in row_px:
+                if dist >= ink_thresh:
+                    row_ink_count += 1
+                    in_run += 1
+                    all_ink.append((dist, r, g, b))
+                else:
+                    if in_run > 0:
+                        runs_px.append(float(in_run * step_x))
+                        in_run = 0
+            if in_run > 0:
+                runs_px.append(float(in_run * step_x))
+            if row_ink_count > 0:
+                ink_rows.append(py)
 
-        ink_ratio = len(ink_pixels) / total_sampled
-        ink_pixels.sort(key=lambda c: c[0], reverse=True)
-        top_count = max(1, int(len(ink_pixels) * 0.30))
-        top_pixels = ink_pixels[:top_count]
+        if not ink_rows or not all_ink:
+            return fallback
+
+        # Ignore stray single-pixel speckle rows far from main band (keep rows with active ink)
+        ink_y0_px = ink_rows[0]
+        ink_y1_px = ink_rows[-1] + step_y
+        ink_h_px = max(4.0, float(ink_y1_px - ink_y0_px))
+        ink_h_pt = ink_h_px / scale
+        ink_y1_pt = ink_y1_px / scale
+
+        # Compute true font size from tight ink height & character shape factor
+        raw_fsize = ink_h_pt / h_factor
+        # Keep sane bounds relative to Vision box so stray border pixels never explode size
+        fsize = round(max(6.0, min(96.0, max(box_h_pt * 0.58, min(box_h_pt * 1.48, raw_fsize)))), 1)
+        est_size_px = max(6.0, fsize * scale)
+
+        # Bold detection from median horizontal ink run thickness / em size (independent of descenders/spaces)
+        is_bold = False
+        if runs_px:
+            med_run_px = statistics.median(runs_px)
+            is_bold = (med_run_px / est_size_px) >= 0.145
+
+        # Core foreground color: top 20% highest-contrast pixels (avoids light JPEG edge halo)
+        all_ink.sort(key=lambda c: c[0], reverse=True)
+        top_count = max(1, int(len(all_ink) * 0.20))
+        top_pixels = all_ink[:top_count]
         mr = int(statistics.median(p[1] for p in top_pixels))
         mg = int(statistics.median(p[2] for p in top_pixels))
         mb = int(statistics.median(p[3] for p in top_pixels))
-        return f"#{mr:02x}{mg:02x}{mb:02x}", (ink_ratio >= 0.30)
+        color_hex = f"#{mr:02x}{mg:02x}{mb:02x}"
+
+        # Anchor baseline precisely using actual ink bottom and descender allowance
+        origin_y = round(ink_y1_pt - fsize * desc_factor, 2)
+        return {
+            "color": color_hex,
+            "is_bold": is_bold,
+            "font_size": fsize,
+            "origin_y": origin_y,
+            "ink_y1": ink_y1_pt,
+            "desc_factor": desc_factor,
+        }
     except Exception:
-        return fallback_hex, False
+        return fallback
+
+
+def _normalize_ocr_block_fonts(items: list[dict[str, Any]]) -> None:
+    """Unify font_size and bold across consecutive left-aligned OCR lines in the same block."""
+    if len(items) < 2:
+        return
+    ordered = sorted(items, key=lambda it: (it["bbox"][1], it["bbox"][0]))
+    used: set[int] = set()
+    for i in range(len(ordered)):
+        if i in used:
+            continue
+        group_idx = [i]
+        used.add(i)
+        changed = True
+        while changed:
+            changed = False
+            for j in range(len(ordered)):
+                if j in used:
+                    continue
+                cand = ordered[j]
+                for gi in group_idx:
+                    ref = ordered[gi]
+                    same_left = abs(cand["bbox"][0] - ref["bbox"][0]) <= 12.0
+                    gap_y = max(cand["bbox"][1] - ref["bbox"][3], ref["bbox"][1] - cand["bbox"][3])
+                    close_y = -4.0 <= gap_y <= max(cand["font_size"], ref["font_size"]) * 1.45
+                    size_ratio = max(cand["font_size"], ref["font_size"]) / max(1.0, min(cand["font_size"], ref["font_size"]))
+                    if same_left and close_y and size_ratio <= 1.24:
+                        group_idx.append(j)
+                        used.add(j)
+                        changed = True
+                        break
+        if len(group_idx) >= 2:
+            grp = [ordered[k] for k in group_idx]
+            med_fs = round(round(statistics.median(g["font_size"] for g in grp) * 2.0) / 2.0, 1)
+            bold_votes = sum(1 for g in grp if g.get("is_bold"))
+            maj_bold = bold_votes >= (len(grp) / 2.0) if bold_votes > 0 else False
+            # Keep majority bold only when clearly unanimous/majority (>= 2/3)
+            apply_bold = bold_votes / len(grp) >= 0.60
+            for g in grp:
+                g["font_size"] = med_fs
+                if apply_bold:
+                    g["is_bold"] = maj_bold
+                ink_y1 = g.pop("_ink_y1", None)
+                desc_f = g.pop("_desc_factor", 0.0)
+                if ink_y1 is not None:
+                    g["origin"][1] = round(float(ink_y1) - med_fs * float(desc_f), 2)
+    for it in items:
+        it.pop("_ink_y1", None)
+        it.pop("_desc_factor", None)
 
 
 def _find_tesseract_bin() -> str | None:
@@ -1368,10 +1640,12 @@ def _ocr_page_fields(page: fitz.Page, pix_1x: fitz.Pixmap) -> list[dict[str, Any
         x1 = max(x0 + 4.0, min(pw - 1.0, x1))
         y1 = max(y0 + 4.0, min(ph - 1.0, y1))
 
-        fsize = round(max(6.0, min(96.0, (y1 - y0) * 0.80)), 1)
         bg_color = _sample_bg_color_from_pix(pix_1x, (x0, y0, x1, y1), None)
-        color_hex, is_bold = _sample_fg_and_bold_from_pix(pix_hi, (x0, y0, x1, y1), ocr_scale, bg_color)
-        origin_y = round(y1 - fsize * 0.16, 2)
+        metrics = _analyze_ocr_ink_metrics(pix_hi, (x0, y0, x1, y1), ocr_scale, bg_color, txt)
+        fsize = metrics["font_size"]
+        color_hex = metrics["color"]
+        is_bold = metrics["is_bold"]
+        origin_y = metrics["origin_y"]
 
         items.append(
             {
@@ -1386,8 +1660,11 @@ def _ocr_page_fields(page: fitz.Page, pix_1x: fitz.Pixmap) -> list[dict[str, Any
                 "is_italic": False,
                 "bg_color": bg_color,
                 "is_ocr": True,
+                "_ink_y1": metrics["ink_y1"],
+                "_desc_factor": metrics["desc_factor"],
             }
         )
+    _normalize_ocr_block_fonts(items)
     return items
 
 
@@ -1452,7 +1729,7 @@ def _extract_page_fields(page: fitz.Page) -> list[dict[str, Any]]:
                 fsize = float(primary.get("size", 11.0))
                 flags = int(primary.get("flags", 0))
                 font_name = str(primary.get("font", ""))
-                is_bold = bool(flags & 16) or ("bold" in font_name.lower())
+                is_bold = _is_bold_font_name(font_name, flags)
                 is_italic = bool(flags & 2) or ("italic" in font_name.lower() or "oblique" in font_name.lower())
                 color_hex = int_color_to_hex(primary.get("color"))
                 bg_color = _sample_bg_color_from_pix(pix_1x, (x0, y0, x1, y1), color_hex)
@@ -1644,6 +1921,7 @@ def compute_page_reflow(
     overrides: dict[str, dict[str, Any]],
     page_w: float,
     page_h: float,
+    embedded_fonts: dict[str, bytes] | None = None,
 ) -> list[dict[str, Any]]:
     """Compute bidirectional (left/right/center) reflow + manual drag offsets without disturbing untouched text."""
     if not base_fields:
@@ -1679,12 +1957,15 @@ def compute_page_reflow(
         orig_bx, orig_by = [float(v) for v in f["origin"]]
         baseline_offset = orig_by - oy0
 
+        weight_changed = bold != bool(f["is_bold"]) or italic != bool(f["is_italic"])
         font = _resolve_edit_font(
             text or f["text"],
             font_family=ffam,
             orig_font_name=f["font_name"],
             bold=bold,
             italic=italic,
+            embedded_fonts=embedded_fonts,
+            weight_changed=weight_changed,
         )
 
         text_changed = (
@@ -1707,10 +1988,12 @@ def compute_page_reflow(
                 dec_gap = float(dec_style.get("gap", 0.0)) * dec_ratio
                 dec_font = _resolve_edit_font(
                     dec_part,
-                    font_family=ffam if ffam != "auto" else dec_style.get("font_style", "auto"),
+                    font_family=ffam if ffam != "auto" else "auto",
                     orig_font_name=dec_style.get("font_name", ""),
                     bold=bool(ov.get("bold", dec_style.get("is_bold", bold))),
                     italic=bool(ov.get("italic", dec_style.get("is_italic", italic))),
+                    embedded_fonts=embedded_fonts,
+                    weight_changed=("bold" in ov or "italic" in ov),
                 )
                 total_w = (
                     font.text_length(int_part, fontsize=fsize)
@@ -2055,6 +2338,7 @@ class PDFDocumentSession:
         self.page_ids: list[str] = []
         self.base_pages: dict[str, bytes] = {}
         self.base_fields: dict[str, list[dict[str, Any]]] = {}
+        self.base_font_buffers: dict[str, dict[str, bytes]] = {}
         self.field_overrides: dict[str, dict[str, dict[str, Any]]] = {}
         self.undo_stack: list[tuple[bytes, list[str], dict[str, bytes], dict[str, dict[str, dict[str, Any]]]]] = []
         self.redo_stack: list[tuple[bytes, list[str], dict[str, bytes], dict[str, dict[str, dict[str, Any]]]]] = []
@@ -2082,6 +2366,7 @@ class PDFDocumentSession:
         pid = self.page_ids[index]
         self.base_pages[pid] = self._extract_single_page_bytes(doc, index)
         self.base_fields.pop(pid, None)
+        self.base_font_buffers.pop(pid, None)
         self.field_overrides.pop(pid, None)
 
     def _get_base_fields_for_page(self, index: int) -> tuple[list[dict[str, Any]], float, float]:
@@ -2094,6 +2379,7 @@ class PDFDocumentSession:
             try:
                 bpage = bdoc[0]
                 self.base_fields[pid] = _extract_page_fields(bpage)
+                self.base_font_buffers[pid] = _extract_page_font_buffers(bdoc, bpage)
             finally:
                 bdoc.close()
         rect = doc[index].rect
@@ -2103,8 +2389,10 @@ class PDFDocumentSession:
         doc = self._ensure_doc()
         pid = self.page_ids[index]
         base_fields, pw, ph = self._get_base_fields_for_page(index)
+        embedded_fonts = self.base_font_buffers.get(pid)
+        base_map = {bf["id"]: bf for bf in base_fields}
         overrides = self.field_overrides.get(pid, {})
-        reflowed = compute_page_reflow(base_fields, overrides, pw, ph)
+        reflowed = compute_page_reflow(base_fields, overrides, pw, ph, embedded_fonts=embedded_fonts)
 
         bdoc = fitz.open(stream=self.base_pages[pid], filetype="pdf")
         try:
@@ -2141,12 +2429,20 @@ class PDFDocumentSession:
                         continue
                     fsize = max(5.0, float(it["font_size"]))
                     text_rgb = hex_to_rgb_float(it["color"], (0.09, 0.1, 0.13))
+                    bf = base_map.get(it["id"]) or {}
+                    ov_item = overrides.get(it["id"], {})
+                    wt_changed = (
+                        bool(it["is_bold"]) != bool(bf.get("is_bold", it["is_bold"]))
+                        or bool(it["is_italic"]) != bool(bf.get("is_italic", it["is_italic"]))
+                    )
                     font = _resolve_edit_font(
                         it["text"],
                         font_family=it["font_family"],
                         orig_font_name=it["font_name"],
                         bold=it["is_bold"],
                         italic=it["is_italic"],
+                        embedded_fonts=embedded_fonts,
+                        weight_changed=wt_changed,
                     )
                     base_x, base_y = it["origin"]
                     line_xs = it.get("line_xs") or [base_x] * len(it["lines"])
@@ -2165,12 +2461,12 @@ class PDFDocumentSession:
                         dec_dy = float(dec_style.get("baseline_dy", 0.0)) * dec_ratio
                         dec_font = _resolve_edit_font(
                             dec_part,
-                            font_family=it["font_family"]
-                            if it["font_family"] != "auto"
-                            else dec_style.get("font_style", "auto"),
+                            font_family=it["font_family"] if it["font_family"] != "auto" else "auto",
                             orig_font_name=dec_style.get("font_name", ""),
-                            bold=bool(dec_style.get("is_bold", it["is_bold"])),
-                            italic=bool(dec_style.get("is_italic", it["is_italic"])),
+                            bold=bool(ov_item.get("bold", dec_style.get("is_bold", it["is_bold"]))),
+                            italic=bool(ov_item.get("italic", dec_style.get("is_italic", it["is_italic"]))),
+                            embedded_fonts=embedded_fonts,
+                            weight_changed=("bold" in ov_item or "italic" in ov_item),
                         )
                         dec_rgb = (
                             text_rgb
@@ -2364,7 +2660,13 @@ class PDFDocumentSession:
             pid = self.page_ids[index]
             base_fields, pw, ph = self._get_base_fields_for_page(index)
             overrides = self.field_overrides.get(pid, {})
-            return compute_page_reflow(base_fields, overrides, pw, ph)
+            return compute_page_reflow(
+                base_fields,
+                overrides,
+                pw,
+                ph,
+                embedded_fonts=self.base_font_buffers.get(pid),
+            )
 
     def extract_text_blocks(self, index: int) -> list[dict[str, Any]]:
         return self.get_page_fields(index)

@@ -110,6 +110,7 @@
     wbTextColor: $("wbTextColor"),
     wbBgColor: $("wbBgColor"),
     wbAlign: $("wbAlign"),
+    wbMatchNeighbor: $("wbMatchNeighbor"),
     wbApply: $("wbApply"),
     wbResetPos: $("wbResetPos"),
     wbErase: $("wbErase"),
@@ -398,6 +399,87 @@
     }
   }
 
+  function syncFormatBarForField(field) {
+    if (!field) {
+      el.excelFormatBar.hidden = true;
+      el.stageHintBar.hidden = false;
+      return;
+    }
+    el.wbFontSize.value = String(field.font_size || 12);
+    el.wbFontFamily.value = field.font_family || "auto";
+    el.wbBold.classList.toggle("active", !!field.is_bold);
+    el.wbItalic.classList.toggle("active", !!field.is_italic);
+    el.wbTextColor.value = field.color || "#161922";
+    el.wbBgColor.value = field.bg_color || "#ffffff";
+    el.wbAlign.value = field.align || "left";
+    el.wbResetPos.hidden = !field.moved;
+    const alignLabel = field.align === "right" ? "右对齐" : field.align === "center" ? "居中" : "左对齐";
+    const ocrLabel = field.is_ocr ? " · 图片识别" : "";
+    el.wbFieldBadge.textContent = `#${field.order} · ${alignLabel}${ocrLabel}`;
+    el.stageHintBar.hidden = true;
+    el.excelFormatBar.hidden = false;
+  }
+
+  function findNearestNeighborField(target) {
+    if (!target || state.fields.length < 2) return null;
+    const tcx = (target.bbox[0] + target.bbox[2]) / 2;
+    const tcy = (target.bbox[1] + target.bbox[3]) / 2;
+    let best = null;
+    let bestScore = Infinity;
+    for (const f of state.fields) {
+      if (f.id === target.id) continue;
+      const fcx = (f.bbox[0] + f.bbox[2]) / 2;
+      const fcy = (f.bbox[1] + f.bbox[3]) / 2;
+      const sameLeftBonus = Math.abs(f.bbox[0] - target.bbox[0]) < 14 ? 0.55 : 1.0;
+      const score = (Math.abs(fcy - tcy) + Math.abs(fcx - tcx) * 0.25) * sameLeftBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  async function applyActiveFieldStyle(updates, preserveInlineFocus = false) {
+    const targetId = state.editingField?.id || state.activeFieldId;
+    if (!targetId) return;
+    const fromSidebar = !state.editingField;
+    // Update inline editor preview immediately if open
+    if (state.editingField) {
+      if (updates.font_size !== undefined) el.wbFontSize.value = String(updates.font_size);
+      if (updates.font_family !== undefined) el.wbFontFamily.value = updates.font_family;
+      if (updates.bold !== undefined) el.wbBold.classList.toggle("active", !!updates.bold);
+      if (updates.italic !== undefined) el.wbItalic.classList.toggle("active", !!updates.italic);
+      if (updates.color !== undefined) el.wbTextColor.value = updates.color;
+      if (updates.bg_color !== undefined) el.wbBgColor.value = updates.bg_color;
+      if (updates.align !== undefined) el.wbAlign.value = updates.align;
+      syncWysiwygVisualStyle();
+      const payload = { ...updates, text: el.wysiwygInput.value };
+      await commitFieldUpdate(targetId, payload, true);
+      const updated = state.fields.find((f) => f.id === targetId);
+      if (updated) {
+        state.editingField = updated;
+        syncFormatBarForField(updated);
+      }
+      if (preserveInlineFocus) el.wysiwygInput.focus();
+      return;
+    }
+    await commitFieldUpdate(targetId, updates, fromSidebar);
+    const updated = state.fields.find((f) => f.id === targetId);
+    if (updated) {
+      syncFormatBarForField(updated);
+      const activeCard = el.fieldsList.querySelector(`.field-card[data-field-id="${targetId}"]`);
+      if (activeCard) {
+        const szEl = activeCard.querySelector(".fc-style-size");
+        if (szEl) szEl.textContent = `${updated.font_size}pt`;
+        const bBtn = activeCard.querySelector("[data-fc-bold]");
+        if (bBtn) bBtn.classList.toggle("active", !!updated.is_bold);
+        const iBtn = activeCard.querySelector("[data-fc-italic]");
+        if (iBtn) iBtn.classList.toggle("active", !!updated.is_italic);
+      }
+    }
+  }
+
   function setActiveFieldHighlight(fieldId, scrollPaper = false, scrollSidebar = false) {
     state.activeFieldId = fieldId;
     el.textBlocksLayer.querySelectorAll(".field-hotspot").forEach((node) => {
@@ -414,6 +496,12 @@
         card.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     });
+    const activeField = state.fields.find((f) => f.id === fieldId);
+    if (activeField) {
+      syncFormatBarForField(activeField);
+    } else if (!state.editingField) {
+      syncFormatBarForField(null);
+    }
   }
 
   // Left Sidebar: Editable Fields List (Bidirectional Sync)
@@ -556,7 +644,87 @@
         scheduleFieldUpdateFromSidebar(f, inp.value);
       });
 
-      card.append(top, inp);
+      const styleRow = document.createElement("div");
+      styleRow.className = "field-card-style-row";
+      styleRow.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      });
+
+      const btnDec = document.createElement("button");
+      btnDec.type = "button";
+      btnDec.className = "fc-style-btn";
+      btnDec.textContent = "A−";
+      btnDec.title = "缩小字号 −0.5pt（Shift −2pt）";
+      btnDec.onclick = (ev) => {
+        const cur = state.fields.find((x) => x.id === f.id) || f;
+        const step = ev.shiftKey ? 2.0 : 0.5;
+        const nextSize = Number(Math.max(5, (cur.font_size || 12) - step).toFixed(1));
+        applyActiveFieldStyle({ font_size: nextSize });
+      };
+
+      const sizeLbl = document.createElement("span");
+      sizeLbl.className = "fc-style-size";
+      sizeLbl.textContent = `${f.font_size}pt`;
+
+      const btnInc = document.createElement("button");
+      btnInc.type = "button";
+      btnInc.className = "fc-style-btn";
+      btnInc.textContent = "A+";
+      btnInc.title = "放大字号 +0.5pt（Shift +2pt）";
+      btnInc.onclick = (ev) => {
+        const cur = state.fields.find((x) => x.id === f.id) || f;
+        const step = ev.shiftKey ? 2.0 : 0.5;
+        const nextSize = Number(Math.min(96, (cur.font_size || 12) + step).toFixed(1));
+        applyActiveFieldStyle({ font_size: nextSize });
+      };
+
+      const btnB = document.createElement("button");
+      btnB.type = "button";
+      btnB.className = "fc-style-btn" + (f.is_bold ? " active" : "");
+      btnB.dataset.fcBold = "1";
+      btnB.innerHTML = "<strong>B</strong>";
+      btnB.title = "切换加粗";
+      btnB.onclick = () => {
+        const cur = state.fields.find((x) => x.id === f.id) || f;
+        applyActiveFieldStyle({ bold: !cur.is_bold });
+      };
+
+      const btnI = document.createElement("button");
+      btnI.type = "button";
+      btnI.className = "fc-style-btn" + (f.is_italic ? " active" : "");
+      btnI.dataset.fcItalic = "1";
+      btnI.innerHTML = "<em>I</em>";
+      btnI.title = "切换斜体";
+      btnI.onclick = () => {
+        const cur = state.fields.find((x) => x.id === f.id) || f;
+        applyActiveFieldStyle({ italic: !cur.is_italic });
+      };
+
+      const btnMatch = document.createElement("button");
+      btnMatch.type = "button";
+      btnMatch.className = "fc-style-btn match-btn";
+      btnMatch.textContent = "匹配邻行";
+      btnMatch.title = "一键复制最近邻行的字号、粗细与颜色";
+      btnMatch.onclick = () => {
+        const cur = state.fields.find((x) => x.id === f.id) || f;
+        const nb = findNearestNeighborField(cur);
+        if (!nb) {
+          showToast("当前页没有可供匹配的邻行字段", true);
+          return;
+        }
+        applyActiveFieldStyle({
+          font_size: nb.font_size,
+          bold: !!nb.is_bold,
+          italic: !!nb.is_italic,
+          font_family: nb.font_family || "auto",
+          color: nb.color || "#161922",
+        });
+        showToast(`已匹配邻行「${nb.label}」(${nb.font_size}pt${nb.is_bold ? " 粗体" : ""})`);
+      };
+
+      styleRow.append(btnDec, sizeLbl, btnInc, btnB, btnI, btnMatch);
+      card.append(top, inp, styleRow);
       el.fieldsList.appendChild(card);
     }
   }
@@ -1067,20 +1235,7 @@
     el.wysiwygEditor.style.top = `${Math.max(0, y0 * s - 2)}px`;
 
     el.wysiwygInput.value = field.text || "";
-    el.wbFontSize.value = String(field.font_size || 12);
-    el.wbFontFamily.value = field.font_family || "auto";
-    el.wbBold.classList.toggle("active", !!field.is_bold);
-    el.wbItalic.classList.toggle("active", !!field.is_italic);
-    el.wbTextColor.value = field.color || "#161922";
-    el.wbBgColor.value = field.bg_color || "#ffffff";
-    el.wbAlign.value = field.align || "left";
-    el.wbResetPos.hidden = !field.moved;
-
-    const alignLabel = field.align === "right" ? "右对齐" : field.align === "center" ? "居中" : "左对齐";
-    const ocrLabel = field.is_ocr ? " · 图片识别" : "";
-    el.wbFieldBadge.textContent = `#${field.order} · ${alignLabel}${ocrLabel}`;
-    el.stageHintBar.hidden = true;
-    el.excelFormatBar.hidden = false;
+    syncFormatBarForField(field);
 
     el.wysiwygEditor.hidden = false;
     syncWysiwygVisualStyle();
@@ -1092,9 +1247,10 @@
 
   function closeWysiwygEditor() {
     el.wysiwygEditor.hidden = true;
-    el.excelFormatBar.hidden = true;
-    el.stageHintBar.hidden = false;
     state.editingField = null;
+    if (!state.activeFieldId) {
+      syncFormatBarForField(null);
+    }
     el.textBlocksLayer.querySelectorAll(".pdf-text-seg.editing").forEach((n) => n.classList.remove("editing"));
   }
 
@@ -2831,46 +2987,80 @@
       submitWysiwygEdit(el.wysiwygInput.value);
     }
   });
-  el.wbSizeDown.onclick = () => {
-    el.wbFontSize.value = String(Math.max(5, (parseFloat(el.wbFontSize.value) || 12) - 1));
-    syncWysiwygVisualStyle();
-    el.wysiwygInput.focus();
+  el.wbSizeDown.onclick = (e) => {
+    const step = e.shiftKey ? 2.0 : 0.5;
+    const nextSize = Number(Math.max(5, (parseFloat(el.wbFontSize.value) || 12) - step).toFixed(1));
+    applyActiveFieldStyle({ font_size: nextSize }, !!state.editingField);
   };
-  el.wbSizeUp.onclick = () => {
-    el.wbFontSize.value = String(Math.min(96, (parseFloat(el.wbFontSize.value) || 12) + 1));
-    syncWysiwygVisualStyle();
-    el.wysiwygInput.focus();
+  el.wbSizeUp.onclick = (e) => {
+    const step = e.shiftKey ? 2.0 : 0.5;
+    const nextSize = Number(Math.min(96, (parseFloat(el.wbFontSize.value) || 12) + step).toFixed(1));
+    applyActiveFieldStyle({ font_size: nextSize }, !!state.editingField);
   };
-  el.wbFontSize.addEventListener("input", syncWysiwygVisualStyle);
+  el.wbFontSize.addEventListener("change", () => {
+    const nextSize = Number(Math.max(5, Math.min(96, parseFloat(el.wbFontSize.value) || 12)).toFixed(1));
+    applyActiveFieldStyle({ font_size: nextSize }, !!state.editingField);
+  });
   el.wbFontFamily.addEventListener("change", () => {
-    syncWysiwygVisualStyle();
-    el.wysiwygInput.focus();
+    applyActiveFieldStyle({ font_family: el.wbFontFamily.value || "auto" }, !!state.editingField);
   });
   el.wbBold.onclick = () => {
-    el.wbBold.classList.toggle("active");
-    syncWysiwygVisualStyle();
-    el.wysiwygInput.focus();
+    const nextBold = !el.wbBold.classList.contains("active");
+    applyActiveFieldStyle({ bold: nextBold }, !!state.editingField);
   };
   el.wbItalic.onclick = () => {
-    el.wbItalic.classList.toggle("active");
-    syncWysiwygVisualStyle();
-    el.wysiwygInput.focus();
+    const nextItalic = !el.wbItalic.classList.contains("active");
+    applyActiveFieldStyle({ italic: nextItalic }, !!state.editingField);
   };
-  el.wbTextColor.addEventListener("input", syncWysiwygVisualStyle);
-  el.wbBgColor.addEventListener("input", syncWysiwygVisualStyle);
-  el.wbAlign.addEventListener("change", () => {
-    syncWysiwygVisualStyle();
-    el.wysiwygInput.focus();
+  el.wbTextColor.addEventListener("change", () => {
+    applyActiveFieldStyle({ color: el.wbTextColor.value || "#161922" }, !!state.editingField);
   });
-  el.wbApply.onclick = () => submitWysiwygEdit(el.wysiwygInput.value);
+  el.wbBgColor.addEventListener("change", () => {
+    applyActiveFieldStyle({ bg_color: el.wbBgColor.value || "#ffffff" }, !!state.editingField);
+  });
+  el.wbAlign.addEventListener("change", () => {
+    applyActiveFieldStyle({ align: el.wbAlign.value || "left" }, !!state.editingField);
+  });
+  el.wbMatchNeighbor.onclick = () => {
+    const targetId = state.editingField?.id || state.activeFieldId;
+    const cur = state.fields.find((f) => f.id === targetId);
+    const nb = findNearestNeighborField(cur);
+    if (!nb) {
+      showToast("当前页没有可供匹配的邻行字段", true);
+      return;
+    }
+    applyActiveFieldStyle(
+      {
+        font_size: nb.font_size,
+        bold: !!nb.is_bold,
+        italic: !!nb.is_italic,
+        font_family: nb.font_family || "auto",
+        color: nb.color || "#161922",
+      },
+      !!state.editingField
+    );
+    showToast(`已匹配邻行「${nb.label}」(${nb.font_size}pt${nb.is_bold ? " 粗体" : ""})`);
+  };
+  el.wbApply.onclick = () => {
+    if (state.editingField) submitWysiwygEdit(el.wysiwygInput.value);
+    else showToast("当前样式已实时生效");
+  };
   el.wbResetPos.onclick = async () => {
-    if (!state.editingField) return;
-    const field = state.editingField;
-    closeWysiwygEditor();
-    await commitFieldUpdate(field.id, { offset_x: 0, offset_y: 0 }, false);
+    const targetId = state.editingField?.id || state.activeFieldId;
+    if (!targetId) return;
+    if (state.editingField) closeWysiwygEditor();
+    await commitFieldUpdate(targetId, { offset_x: 0, offset_y: 0 }, false);
     showToast("已恢复字段原始位置");
   };
-  el.wbErase.onclick = () => submitWysiwygEdit("");
+  el.wbErase.onclick = async () => {
+    if (state.editingField) {
+      submitWysiwygEdit("");
+      return;
+    }
+    if (!state.activeFieldId) return;
+    await commitFieldUpdate(state.activeFieldId, { text: "" }, false);
+    showToast("已抹除此字段");
+  };
   el.wbCancel.onclick = closeWysiwygEditor;
 
   document.addEventListener("mousedown", (e) => {
