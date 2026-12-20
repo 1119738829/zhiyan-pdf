@@ -113,3 +113,17 @@ python3 server.py --port 8765
   .\build_windows.ps1
   ```
 - **GitHub Actions 云端自动打包**：仓库已配置 `.github/workflows/build-release.yml`，推送 `v*` 标签或手动触发 `workflow_dispatch` 即可同时构建 macOS `.dmg` 与 Windows `.exe`。
+
+---
+
+## 六、出海与 AI 订阅常用配套工具（作者自用实测）
+
+很多朋友用完本地 PDF 工具处理完日常文件后，在注册海外服务、绑 AI 订阅或做跨境收付时，常会卡在网络出口、海外手机号或外币卡这三关。这里顺手整理几篇本人长期自用的实测长文供按需查阅：
+
+- **纯净网络出口（防 Claude / PayPal / 券商风控）**：[搬瓦工 Just My Socks 6 年实测](https://x.com/Stanllll6o/status/2131736950172226003)
+- **低成本海外接码（一年不到 $7 美国 +1 号）**：[Saily 与国行 Xesim 写卡实测边界](https://x.com/Stanllll6o/status/2131737329903833099)
+- **AI 订阅与日常外币消费（0 货转 + 3% 订阅返现）**：[Cashi 虚拟 Visa U 卡实测](https://x.com/Stanllll6o/status/2130464661049123319)
+- **欧英合规低损出入金**：[国区 Kraken + 英国 Krak 卡实测](https://x.com/Stanllll6o/status/2126901051387482160)
+- **更多美股与跨境实操更新**：关注作者 X 主页 [@Stanllll6o](https://x.com/Stanllll6o)
+
+> 注：以上部分实测长文含个人推广邀请链接，按需参考，不构成任何投资或金融建议。
